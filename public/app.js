@@ -79,14 +79,14 @@ function home(error = '') {
     <div class="row">${PARTS.map((p, i) => `<button data-part="${i}">${p} ⟳</button>`).join('')}<button id="rnd">🎲</button></div>
     <input id="name" maxlength="16" placeholder="Ваш ник" value="${esc(store('name') || '')}">
     <input id="code" maxlength="6" inputmode="numeric" placeholder="Код комнаты (6 цифр)" value="${esc(new URLSearchParams(location.search).get('code') || '')}">
-    <button id="join">Войти в игру</button><button id="create">Создать комнату</button><h2 role="alert">${esc(error)}</h2>`;
+    <button id="join">Войти в игру</button><button id="create">Создать комнату (ведущий)</button><h2 role="alert">${esc(error)}</h2>`;
   const redraw = () => { $('#me').innerHTML = avatar(av); store('av', JSON.stringify(av)); tone(500 + Math.random() * 300); };
   app.querySelectorAll('[data-part]').forEach(b => b.onclick = () => { const i = +b.dataset.part; av[i] = (av[i] + 1) % 8; redraw(); });
   $('#rnd').onclick = () => { av = av.map(() => Math.random() * 8 | 0); redraw(); };
   const go = create => {
     const name = $('#name').value.trim();
     code = create ? String(100000 + Math.random() * 900000 | 0) : $('#code').value.trim();
-    if (!name || !/^\d{6}$/.test(code)) return $('[role=alert]').textContent = name ? 'Введите 6 цифр кода' : 'Введите ник';
+    if ((!create && !name) || !/^\d{6}$/.test(code)) return $('[role=alert]').textContent = !name ? 'Введите ник' : 'Введите 6 цифр кода';
     store('name', name); store('av', JSON.stringify(av)); app.innerHTML = '<h2>Подключаемся…</h2>'; connect(create);
   };
   $('#join').onclick = () => go(false);
@@ -94,7 +94,35 @@ function home(error = '') {
 }
 
 const card = p => `<div class="p">${avatar(p.av)}<div>${esc(p.name)}</div></div>`;
+const place = (list, id) => list.findIndex(p => p.id === id);
 const table = () => S.players.map((p, i) => `<div class="score ${p.id === S.you ? 'me' : ''}"><span>${i + 1}. ${esc(p.name)}</span><b>${p.score}</b></div>`).join('');
+
+function count(el, from, to) {
+  const start = performance.now();
+  (function step(now) {
+    const k = Math.min(1, Math.max(0, (now - start) / 1200));
+    el.textContent = Math.round(from + (to - from) * k);
+    if (k < 1) requestAnimationFrame(step);
+  })(start);
+}
+
+// Сначала старые места, потом счёт растёт и строки переезжают на новые
+function board(box) {
+  const old = [...S.players].sort((a, b) => (b.score - b.gain) - (a.score - a.gain));
+  box.innerHTML = `<div class="board" style="height:${S.players.length * 56}px">${old.map((p, i) => `<div class="rank ${p.id === S.you ? 'me' : ''}" data-id="${p.id}" style="transform:translateY(${i * 56}px)">${avatar(p.av)}<span>${esc(p.name)}</span><em></em><b>${p.score - p.gain}</b></div>`).join('')}</div>`;
+  const rows = [...box.querySelectorAll('.rank')];
+  setTimeout(() => rows.forEach(row => {
+    const p = S.players.find(x => x.id === +row.dataset.id);
+    if (!p) return;
+    if (p.gain) { row.querySelector('em').textContent = `+${p.gain}`; count(row.querySelector('b'), p.score - p.gain, p.score); tone(880, .1); }
+  }), 700);
+  setTimeout(() => rows.forEach(row => {
+    const id = +row.dataset.id, now = place(S.players, id), up = place(old, id) - now;
+    if (now < 0) return;
+    row.style.transform = `translateY(${now * 56}px)`;
+    if (up > 0) { row.classList.add('up'); row.querySelector('em').textContent += ` ▲${up}`; tune([660, 880]); }
+  }), 2200);
+}
 
 function render() {
   mode = S.phase;
@@ -104,7 +132,7 @@ function render() {
     app.innerHTML = `<h2>Код комнаты</h2><div class="code">${code}</div><button id="copy">Скопировать ссылку</button>
       <h2>Игроков: ${S.players.length}</h2><div class="row">${S.players.map(card).join('')}</div>
       <p>${['👍','🔥','😂','😱'].map(e => `<button data-e="${e}">${e}</button>`).join('')}</p>
-      ${S.host ? `<button id="time">⏱ ${seconds} секунд</button><button id="start">Начать игру</button>` : '<h2>Ждём, когда ведущий начнёт…</h2>'}`;
+      ${S.host ? `<h2>Вы ведущий и наблюдаете за игрой</h2><button id="time">⏱ ${seconds} секунд</button><button id="start" ${S.players.length ? '' : 'disabled'}>Начать игру</button>` : '<h2>Ждём, когда ведущий начнёт…</h2>'}`;
     $('#copy').onclick = e => { navigator.clipboard.writeText(`${location.origin}/?code=${code}`); e.target.textContent = 'Скопировано'; };
     app.querySelectorAll('[data-e]').forEach(b => b.onclick = () => send({ t: 'react', e: b.dataset.e }));
     if (S.host) {
@@ -114,7 +142,7 @@ function render() {
   } else if (S.phase === 'question' || S.phase === 'reveal') {
     const reveal = S.phase === 'reveal';
     if (fresh) {
-      if (reveal) tune(S.gain ? [523, 659, 784] : [220, 165]); else tone(660, .3);
+      if (reveal) tune(S.host || S.gain ? [523, 659, 784] : [220, 165]); else tone(660, .3);
       app.innerHTML = `<p>Вопрос ${S.n} из ${S.total} ${S.double ? '<b>🔥 Двойные очки</b>' : ''}</p>
         ${reveal ? '' : `<div class="bar"><i style="animation-duration:${S.ms}ms;width:${S.ms / S.seconds / 10}%"></i></div>`}
         <h2>${esc(S.q)}</h2>${S.o.map((o, i) => `<button class="opt" data-i="${i}">${'ABCDE'[i]}. ${esc(o)}</button>`).join('')}
@@ -122,15 +150,27 @@ function render() {
       app.querySelectorAll('.opt').forEach(b => b.onclick = () => send({ t: 'answer', i: +b.dataset.i }));
     }
     app.querySelectorAll('.opt').forEach((b, i) => {
-      b.disabled = reveal || S.answer != null;
+      b.disabled = S.host || reveal || S.answer != null;
+      if (reveal && fresh) b.insertAdjacentHTML('beforeend', `<span class="picks">👤 ${S.picks[i]}</span>`);
       b.classList.toggle('mine', S.answer === i);
       b.classList.toggle('right', reveal && S.correct === i);
       b.classList.toggle('gone', !reveal && !!S.hidden?.includes(i));
     });
-    $('#foot').innerHTML = reveal
-      ? `<h2>${S.gain ? `Верно! +${S.gain}${S.streak > 1 ? `, серия ${S.streak} 🔥` : ''}` : S.answer == null ? 'Время вышло' : 'Неверно'}</h2>${table()}`
-      : `<button id="half" ${S.half || S.answer != null ? 'disabled' : ''}>50/50 (один раз за игру)</button><p>Ответили: ${S.players.filter(p => p.done).length} из ${S.players.filter(p => p.online).length}</p>`;
-    if (!reveal) $('#half').onclick = () => send({ t: 'half' });
+    if (reveal) {
+      if (!fresh) return;
+      app.querySelector('.bar')?.remove();
+      const rank = place(S.players, S.you) + 1;
+      $('#foot').innerHTML = (S.host ? '<h2>Таблица лидеров</h2>' : `<h2 class="gain">${S.gain ? `Верно! +<span id="plus">0</span>${S.streak > 1 ? `, серия ${S.streak} 🔥` : ''}` : S.answer == null ? 'Время вышло' : 'Неверно'}</h2><p>Ваше место: ${rank}</p>`) + '<div id="board"></div>';
+      if ($('#plus')) count($('#plus'), 0, S.gain);
+      board($('#board'));
+      setTimeout(() => $('#foot')?.scrollIntoView({ behavior: 'smooth' }), 500);
+    } else {
+      if (fresh) scrollTo(0, 0);
+      const done = `<p>Ответили: ${S.players.filter(p => p.done).length} из ${S.players.filter(p => p.online).length}</p>`;
+      $('#foot').innerHTML = S.host ? `<div class="row">${S.players.map(p => `<div class="p" style="opacity:${p.done ? 1 : .35}">${avatar(p.av)}<div>${esc(p.name)} ${p.done ? '✅' : ''}</div></div>`).join('')}</div>${done}`
+        : `<button id="half" ${S.half || S.answer != null ? 'disabled' : ''}>50/50 (один раз за игру)</button>${done}`;
+      if ($('#half')) $('#half').onclick = () => send({ t: 'half' });
+    }
   } else if (fresh) {
     app.innerHTML = `<h2>Победители</h2><div class="podium">${[1, 0, 2].map(i => { const p = S.players[i]; return p ? `<div class="step s${i + 1}">${avatar(p.av)}<b>${esc(p.name)}</b><p>${p.score}</p><div>${i + 1}</div></div>` : ''; }).join('')}</div>
       ${table()}${S.host ? '<button id="again">Играть ещё раз</button>' : ''}<button id="exit">Выйти</button>`;
@@ -138,9 +178,6 @@ function render() {
     setTimeout(confetti, 2000);
     if (S.host) $('#again').onclick = () => send({ t: 'again' });
     $('#exit').onclick = () => { store('code', ''); ws.onclose = null; ws.close(); seen = ''; home(); };
-  } else if (S.host && !$('#again')) {
-    $('#exit').insertAdjacentHTML('beforebegin', '<button id="again">Играть ещё раз</button>');
-    $('#again').onclick = () => send({ t: 'again' });
   }
 }
 
