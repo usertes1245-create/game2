@@ -1,6 +1,6 @@
 import QUESTIONS from './server/questions.json';
 
-const TOTAL = 30, REVEAL_MS = 6000, MAX_PLAYERS = 50;
+const TOTAL = 30, REVEAL_MS = 8000, MAX_PLAYERS = 50;
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 export default {
@@ -15,7 +15,7 @@ export default {
 
 export class Room {
   constructor() { this.reset(); }
-  reset() { clearTimeout(this.timer); this.players = new Map(); this.phase = 'lobby'; this.host = null; this.seconds = 20; this.nextId = 1; }
+  reset() { clearTimeout(this.timer); clearTimeout(this.hostTimer); this.players = new Map(); this.phase = 'lobby'; this.host = null; this.seconds = 20; this.nextId = 1; }
 
   fetch() {
     const [client, ws] = Object.values(new WebSocketPair());
@@ -43,35 +43,50 @@ export class Room {
     const fail = text => { this.send(ws, { t: 'error', text }); ws.close(1000); return null; };
     const pid = String(m.pid || '').slice(0, 40);
     if (!pid) return fail('Ошибка входа, обновите страницу');
-    let p = this.players.get(pid);
+    let p = this.host?.pid === pid ? this.host : this.players.get(pid);
     if (!p) {
-      if (m.create && this.players.size) return fail('Этот код занят, создайте комнату ещё раз');
-      if (!m.create && !this.players.size) return fail('Комната не найдена. Проверьте код');
-      if (this.phase !== 'lobby') return fail('Игра уже началась');
-      if (this.players.size >= MAX_PLAYERS) return fail('Комната заполнена');
-      const av = Array.from({ length: 5 }, (_, i) => Math.abs(parseInt(m.avatar?.[i]) || 0) % 8);
-      p = { pid, id: this.nextId++, name: String(m.name || '').trim().slice(0, 16) || 'Игрок', av, score: 0, streak: 0 };
-      this.players.set(pid, p);
-      this.host ??= pid;
+      if (m.create) {
+        if (this.host) return fail('Этот код занят, создайте комнату ещё раз');
+        p = this.host = { pid, isHost: true };
+      } else {
+        if (!this.host) return fail('Комната не найдена. Проверьте код');
+        if (this.phase !== 'lobby') return fail('Игра уже началась');
+        if (this.players.size >= MAX_PLAYERS) return fail('Комната заполнена');
+        const av = Array.from({ length: 5 }, (_, i) => Math.abs(parseInt(m.avatar?.[i]) || 0) % 8);
+        p = { pid, id: this.nextId++, name: String(m.name || '').trim().slice(0, 16) || 'Игрок', av, score: 0, streak: 0 };
+        this.players.set(pid, p);
+      }
     } else if (p.ws && p.ws !== ws) p.ws.close(1000);
+    if (p.isHost) clearTimeout(this.hostTimer);
     p.ws = ws;
     this.broadcast();
     return p;
   }
 
+  online() { return [...this.players.values()].filter(x => x.ws); }
+
+  allAnswered() { const on = this.online(); return on.length > 0 && on.every(x => x.answer != null); }
+
   leave(p) {
     p.ws = null;
+    if (p.isHost) {
+      // 30 секунд на переподключение ведущего, затем комната закрывается
+      this.hostTimer = setTimeout(() => {
+        for (const x of this.online()) { this.send(x.ws, { t: 'error', text: 'Ведущий вышел, комната закрыта' }); x.ws.close(1000); }
+        this.reset();
+      }, 30000);
+      return;
+    }
     if (this.phase === 'lobby' || this.phase === 'end') this.players.delete(p.pid);
-    const online = [...this.players.values()].filter(x => x.ws);
-    if (!online.length) return this.reset();
-    if (this.host === p.pid) this.host = online[0].pid;
-    if (this.phase === 'question' && online.every(x => x.answer != null)) return this.reveal();
+    if (this.phase === 'question' && this.allAnswered()) return this.reveal();
     this.broadcast();
   }
 
   action(p, m) {
-    const host = p.pid === this.host;
-    if (m.t === 'start' && host && this.phase === 'lobby') {
+    const host = !!p.isHost;
+    if (!host && ['start', 'again'].includes(m.t)) return;
+    if (host && ['answer', 'half'].includes(m.t)) return;
+    if (m.t === 'start' && host && this.phase === 'lobby' && this.players.size) {
       this.seconds = m.seconds === 15 ? 15 : 20;
       this.deck = shuffle([...QUESTIONS]).slice(0, TOTAL).map(q => {
         const o = shuffle(q.o.map((text, i) => ({ text, ok: i === q.c })));
@@ -83,7 +98,7 @@ export class Room {
     } else if (m.t === 'answer' && this.phase === 'question' && p.answer == null && Number.isInteger(m.i) && m.i >= 0 && m.i < 5) {
       p.answer = m.i;
       p.left = Math.max(0, this.deadline - Date.now());
-      if ([...this.players.values()].filter(x => x.ws).every(x => x.answer != null)) this.reveal();
+      if (this.allAnswered()) this.reveal();
       else this.broadcast();
     } else if (m.t === 'half' && this.phase === 'question' && !p.half && p.answer == null) {
       p.half = true;
@@ -91,10 +106,10 @@ export class Room {
       this.broadcast();
     } else if (m.t === 'react' && ['👍', '🔥', '😂', '😱'].includes(m.e) && Date.now() - (p.last || 0) > 800) {
       p.last = Date.now();
-      for (const x of this.players.values()) this.send(x.ws, { t: 'react', e: m.e });
+      for (const x of [this.host, ...this.players.values()]) this.send(x?.ws, { t: 'react', e: m.e });
     } else if (m.t === 'again' && host && this.phase === 'end') {
       this.phase = 'lobby';
-      for (const x of this.players.values()) x.score = 0;
+      for (const x of this.players.values()) { x.score = 0; x.gain = 0; if (!x.ws) this.players.delete(x.pid); }
       this.broadcast();
     }
   }
@@ -103,7 +118,6 @@ export class Room {
     clearTimeout(this.timer);
     if (++this.index >= this.deck.length) {
       this.phase = 'end';
-      for (const x of this.players.values()) if (!x.ws) x.offline = true;
       return this.broadcast();
     }
     this.phase = 'question';
@@ -132,17 +146,17 @@ export class Room {
 
   broadcast() {
     const list = [...this.players.values()].sort((a, b) => b.score - a.score);
-    const players = list.map(p => ({ id: p.id, name: p.name, av: p.av, score: p.score, done: p.answer != null, online: !!p.ws }));
+    const players = list.map(p => ({ id: p.id, name: p.name, av: p.av, score: p.score, gain: p.gain || 0, done: p.answer != null, online: !!p.ws }));
     const q = this.deck?.[this.index];
-    for (const p of list) {
-      if (!p.ws) continue;
-      const m = { t: 'state', phase: this.phase, players, you: p.id, host: p.pid === this.host };
+    for (const p of [this.host, ...list]) {
+      if (!p?.ws) continue;
+      const m = { t: 'state', phase: this.phase, players, you: p.id, host: !!p.isHost };
       if (this.phase === 'question' || this.phase === 'reveal') Object.assign(m, {
         n: this.index + 1, total: this.deck.length, q: q.q, o: q.o, double: !((this.index + 1) % 5),
         ms: Math.max(0, this.deadline - Date.now()), seconds: this.seconds,
         answer: p.answer, hidden: p.hidden, half: p.half
       });
-      if (this.phase === 'reveal') Object.assign(m, { correct: q.c, gain: p.gain, streak: p.streak });
+      if (this.phase === 'reveal') Object.assign(m, { correct: q.c, gain: p.gain, streak: p.streak, picks: q.o.map((_, i) => list.filter(x => x.answer === i).length) });
       this.send(p.ws, m);
     }
   }
