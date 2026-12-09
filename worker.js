@@ -1,6 +1,6 @@
 import QUESTIONS from './server/questions.json';
 
-const TOTAL = 30, REVEAL_MS = 8000, MAX_PLAYERS = 50;
+const TOTAL = 30, REVEAL_MS = 4500, BOARD_MS = 8000, INTRO_MS = 3000, MAX_PLAYERS = 50;
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 export default {
@@ -84,9 +84,10 @@ export class Room {
 
   action(p, m) {
     const host = !!p.isHost;
-    if (!host && ['start', 'again'].includes(m.t)) return;
+    if (!host && ['start', 'again', 'skip'].includes(m.t)) return;
     if (host && ['answer', 'half'].includes(m.t)) return;
-    if (m.t === 'start' && host && this.phase === 'lobby' && this.players.size) {
+    if (m.t === 'skip' && ['reveal', 'board'].includes(this.phase)) this.next();
+    else if (m.t === 'start' && host && this.phase === 'lobby' && this.players.size) {
       this.seconds = m.seconds === 15 ? 15 : 20;
       this.deck = shuffle([...QUESTIONS]).slice(0, TOTAL).map(q => {
         const o = shuffle(q.o.map((text, i) => ({ text, ok: i === q.c })));
@@ -120,27 +121,45 @@ export class Room {
       this.phase = 'end';
       return this.broadcast();
     }
-    this.phase = 'question';
+    const n = this.index + 1;
+    this.kind = n % 7 === 0 ? 'bolt' : n % 5 === 0 ? 'double' : '';
+    this.dur = this.kind === 'bolt' ? 10 : this.seconds;
+    this.fastest = null;
     for (const x of this.players.values()) Object.assign(x, { answer: null, hidden: null, gain: 0 });
-    this.deadline = Date.now() + this.seconds * 1000;
-    this.timer = setTimeout(() => this.reveal(), this.seconds * 1000);
+    this.phase = 'intro';
+    this.timer = setTimeout(() => this.ask(), INTRO_MS);
     this.broadcast();
   }
 
-  // Очки: 500 + до 500 за скорость + бонус за серию. Каждый 5-й вопрос — x2.
+  ask() {
+    this.phase = 'question';
+    this.deadline = Date.now() + this.dur * 1000;
+    this.timer = setTimeout(() => this.reveal(), this.dur * 1000);
+    this.broadcast();
+  }
+
+  // Очки: 500 + до 500 за скорость + бонус за серию. Особые раунды — x2.
   reveal() {
     if (this.phase !== 'question') return;
     clearTimeout(this.timer);
     this.phase = 'reveal';
-    const q = this.deck[this.index], mult = (this.index + 1) % 5 ? 1 : 2;
+    const q = this.deck[this.index], mult = this.kind ? 2 : 1;
+    let best = -1;
     for (const p of this.players.values()) {
       if (p.answer === q.c) {
         p.streak++;
-        p.gain = (500 + Math.round(500 * p.left / (this.seconds * 1000)) + Math.min(p.streak - 1, 5) * 100) * mult;
+        p.gain = (500 + Math.round(500 * p.left / (this.dur * 1000)) + Math.min(p.streak - 1, 5) * 100) * mult;
         p.score += p.gain;
+        if (p.left > best) { best = p.left; this.fastest = p.name; }
       } else p.streak = 0;
     }
-    this.timer = setTimeout(() => this.next(), REVEAL_MS);
+    this.timer = setTimeout(() => this.showBoard(), REVEAL_MS);
+    this.broadcast();
+  }
+
+  showBoard() {
+    this.phase = 'board';
+    this.timer = setTimeout(() => this.next(), BOARD_MS);
     this.broadcast();
   }
 
@@ -151,12 +170,12 @@ export class Room {
     for (const p of [this.host, ...list]) {
       if (!p?.ws) continue;
       const m = { t: 'state', phase: this.phase, players, you: p.id, host: !!p.isHost };
-      if (this.phase === 'question' || this.phase === 'reveal') Object.assign(m, {
-        n: this.index + 1, total: this.deck.length, q: q.q, o: q.o, double: !((this.index + 1) % 5),
-        ms: Math.max(0, this.deadline - Date.now()), seconds: this.seconds,
+      if (!['lobby', 'end'].includes(this.phase)) Object.assign(m, {
+        n: this.index + 1, total: this.deck.length, q: q.q, o: q.o, kind: this.kind,
+        ms: Math.max(0, this.deadline - Date.now()), seconds: this.dur,
         answer: p.answer, hidden: p.hidden, half: p.half
       });
-      if (this.phase === 'reveal') Object.assign(m, { correct: q.c, gain: p.gain, streak: p.streak, picks: q.o.map((_, i) => list.filter(x => x.answer === i).length) });
+      if (this.phase === 'reveal' || this.phase === 'board') Object.assign(m, { correct: q.c, fastest: this.fastest, gain: p.gain, streak: p.streak, picks: q.o.map((_, i) => list.filter(x => x.answer === i).length) });
       this.send(p.ws, m);
     }
   }
