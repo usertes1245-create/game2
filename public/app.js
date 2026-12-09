@@ -31,7 +31,11 @@ setInterval(() => {
   if (f && mode !== 'end') tone(f, .2, 'triangle', .035);
   if (beat % 2) tone(mode === 'question' ? 55 : 98, .18, 'sine', .08);
 }, 260);
-addEventListener('pointerdown', () => { ctx ||= new AudioContext(); ctx.resume(); });
+addEventListener('pointerdown', e => { ctx ||= new AudioContext(); ctx.resume(); if (e.target.closest('button')) tone(720, .07); });
+let timers = [], players = 0;
+const later = (fn, ms) => timers.push(setTimeout(fn, ms));
+const clearTimers = () => { timers.forEach(clearTimeout); timers = []; };
+$('#skip').onclick = () => { $('#skip').hidden = true; tune([600, 900]); send({ t: 'skip' }); };
 $('#mute').onclick = e => { muted = !muted; e.target.textContent = muted ? '🔇' : '🔊'; };
 
 // ---------- Конфетти ----------
@@ -63,7 +67,7 @@ function connect(create) {
     if (m.t === 'error') { ws.onclose = null; store('code', ''); return home(m.text); }
     S = m; store('code', code); render();
   };
-  ws.onclose = () => { app.innerHTML = '<h2>Связь потеряна. Переподключаемся…</h2>'; seen = ''; setTimeout(() => connect(false), 1500); };
+  ws.onclose = () => { clearTimers(); $('#skip').hidden = true; app.innerHTML = '<h2>Связь потеряна. Переподключаемся…</h2>'; seen = ''; setTimeout(() => connect(false), 1500); };
 }
 
 function float(e) {
@@ -74,6 +78,7 @@ function float(e) {
 
 // ---------- Экраны ----------
 function home(error = '') {
+  clearTimers(); $('#skip').hidden = true;
   mode = 'lobby';
   app.innerHTML = `<h1>Квиз-арена</h1><div class="big" id="me">${avatar(av)}</div>
     <div class="row">${PARTS.map((p, i) => `<button data-part="${i}">${p} ⟳</button>`).join('')}<button id="rnd">🎲</button></div>
@@ -109,25 +114,38 @@ function count(el, from, to) {
 // Сначала старые места, потом счёт растёт и строки переезжают на новые
 function board(box) {
   const old = [...S.players].sort((a, b) => (b.score - b.gain) - (a.score - a.gain));
-  box.innerHTML = `<div class="board" style="height:${S.players.length * 56}px">${old.map((p, i) => `<div class="rank ${p.id === S.you ? 'me' : ''}" data-id="${p.id}" style="transform:translateY(${i * 56}px)">${avatar(p.av)}<span>${esc(p.name)}</span><em></em><b>${p.score - p.gain}</b></div>`).join('')}</div>`;
+  const H = innerWidth >= 900 ? 3.4 * parseFloat(getComputedStyle(document.documentElement).fontSize) : 56;
+  box.innerHTML = `<div class="board" style="height:${Math.min(8, S.players.length) * H}px">${old.map((p, i) => `<div class="rank ${p.id === S.you ? 'me' : ''}" data-id="${p.id}" style="height:${H - 6}px;transform:translateY(${i * H}px)">${avatar(p.av)}<span>${esc(p.name)}</span><em></em><b>${p.score - p.gain}</b></div>`).join('')}</div>`;
   const rows = [...box.querySelectorAll('.rank')];
-  setTimeout(() => rows.forEach(row => {
-    const p = S.players.find(x => x.id === +row.dataset.id);
-    if (!p) return;
-    if (p.gain) { row.querySelector('em').textContent = `+${p.gain}`; count(row.querySelector('b'), p.score - p.gain, p.score); tone(880, .1); }
-  }), 700);
-  setTimeout(() => rows.forEach(row => {
-    const id = +row.dataset.id, now = place(S.players, id), up = place(old, id) - now;
-    if (now < 0) return;
-    row.style.transform = `translateY(${now * 56}px)`;
-    if (up > 0) { row.classList.add('up'); row.querySelector('em').textContent += ` ▲${up}`; tune([660, 880]); }
-  }), 2200);
+  later(() => {
+    rows.forEach(row => {
+      const p = S.players.find(x => x.id === +row.dataset.id);
+      if (!p?.gain) return;
+      row.querySelector('em').textContent = `+${p.gain}`;
+      count(row.querySelector('b'), p.score - p.gain, p.score);
+    });
+    for (let i = 0; i < 12; i++) tone(500 + i * 50, .08, 'square', .05, i * .1);
+  }, 900);
+  later(() => {
+    let rose = false;
+    rows.forEach(row => {
+      const id = +row.dataset.id, now = place(S.players, id), up = place(old, id) - now;
+      if (now < 0) return;
+      row.style.transform = `translateY(${now * H}px)`;
+      if (up > 0) { rose = true; row.classList.add('up'); row.querySelector('em').textContent += ` ▲${up}`; }
+    });
+    tune(rose ? [523, 659, 784, 1047] : [440, 523]);
+  }, 2600);
 }
 
 function render() {
   mode = S.phase;
   const key = S.phase + (S.n || ''), fresh = key !== seen;
   seen = key;
+  if (fresh) clearTimers();
+  $('#skip').hidden = !(S.host && (S.phase === 'reveal' || S.phase === 'board'));
+  if (S.phase === 'lobby' && S.players.length > players) tune([523, 784]);
+  players = S.players.length;
   if (S.phase === 'lobby') {
     app.innerHTML = `<h2>Код комнаты</h2><div class="code">${code}</div><button id="copy">Скопировать ссылку</button>
       <h2>Игроков: ${S.players.length}</h2><div class="row">${S.players.map(card).join('')}</div>
@@ -139,38 +157,47 @@ function render() {
       $('#time').onclick = () => { seconds = seconds === 20 ? 15 : 20; render(); };
       $('#start').onclick = () => send({ t: 'start', seconds });
     }
+  } else if (S.phase === 'intro') {
+    if (!fresh) return;
+    scrollTo(0, 0);
+    const label = { bolt: '⚡ Молния: 10 секунд, очки x2', double: '🔥 Двойные очки' }[S.kind] || 'Приготовьтесь';
+    app.innerHTML = `<div class="full"><h2>Вопрос ${S.n} из ${S.total}</h2><h2>${label}</h2><div class="count" id="num">3</div></div>`;
+    tone(440, .25);
+    [2, 1].forEach((v, i) => later(() => { $('#num').outerHTML = `<div class="count" id="num">${v}</div>`; tone(440 + (i + 1) * 110, .25); }, (i + 1) * 1000));
+    if (S.kind) tune([784, 988, 1175, 1568]);
   } else if (S.phase === 'question' || S.phase === 'reveal') {
     const reveal = S.phase === 'reveal';
     if (fresh) {
-      if (reveal) tune(S.host || S.gain ? [523, 659, 784] : [220, 165]); else tone(660, .3);
-      app.innerHTML = `<p>Вопрос ${S.n} из ${S.total} ${S.double ? '<b>🔥 Двойные очки</b>' : ''}</p>
+      scrollTo(0, 0);
+      if (reveal) tune(S.host || S.gain ? [523, 659, 784] : [220, 165]); else tune([660, 880]);
+      app.innerHTML = `<p>Вопрос ${S.n} из ${S.total}${S.kind ? (S.kind === 'bolt' ? ' ⚡ x2' : ' 🔥 x2') : ''}</p>
         ${reveal ? '' : `<div class="bar"><i style="animation-duration:${S.ms}ms;width:${S.ms / S.seconds / 10}%"></i></div>`}
-        <h2>${esc(S.q)}</h2>${S.o.map((o, i) => `<button class="opt" data-i="${i}">${'ABCDE'[i]}. ${esc(o)}</button>`).join('')}
+        <h2>${esc(S.q)}</h2><div class="opts">${S.o.map((o, i) => `<button class="opt" data-i="${i}">${'ABCDE'[i]}. ${esc(o)}</button>`).join('')}</div>
         <div id="foot"></div>`;
       app.querySelectorAll('.opt').forEach(b => b.onclick = () => send({ t: 'answer', i: +b.dataset.i }));
+      if (!reveal) for (let s = 1; s <= 5; s++) if (S.ms > s * 1000) later(() => tone(1100, .1), S.ms - s * 1000);
     }
     app.querySelectorAll('.opt').forEach((b, i) => {
       b.disabled = S.host || reveal || S.answer != null;
-      if (reveal && fresh) b.insertAdjacentHTML('beforeend', `<span class="picks">👤 ${S.picks[i]}</span>`);
       b.classList.toggle('mine', S.answer === i);
       b.classList.toggle('right', reveal && S.correct === i);
       b.classList.toggle('gone', !reveal && !!S.hidden?.includes(i));
+      if (reveal && fresh) b.insertAdjacentHTML('beforeend', `<span class="picks">👤 ${S.picks[i]}</span>`);
     });
     if (reveal) {
       if (!fresh) return;
-      app.querySelector('.bar')?.remove();
-      const rank = place(S.players, S.you) + 1;
-      $('#foot').innerHTML = (S.host ? '<h2>Таблица лидеров</h2>' : `<h2 class="gain">${S.gain ? `Верно! +<span id="plus">0</span>${S.streak > 1 ? `, серия ${S.streak} 🔥` : ''}` : S.answer == null ? 'Время вышло' : 'Неверно'}</h2><p>Ваше место: ${rank}</p>`) + '<div id="board"></div>';
-      if ($('#plus')) count($('#plus'), 0, S.gain);
-      board($('#board'));
-      setTimeout(() => $('#foot')?.scrollIntoView({ behavior: 'smooth' }), 500);
+      $('#foot').innerHTML = `<h2 class="gain">${S.host ? 'Правильный ответ' : S.gain ? 'Верно! 🎉' : S.answer == null ? 'Время вышло ⏰' : 'Неверно 😢'}</h2>${S.fastest ? `<p>⚡ Самый быстрый: <b>${esc(S.fastest)}</b></p>` : ''}`;
     } else {
-      if (fresh) scrollTo(0, 0);
       const done = `<p>Ответили: ${S.players.filter(p => p.done).length} из ${S.players.filter(p => p.online).length}</p>`;
-      $('#foot').innerHTML = S.host ? `<div class="row">${S.players.map(p => `<div class="p" style="opacity:${p.done ? 1 : .35}">${avatar(p.av)}<div>${esc(p.name)} ${p.done ? '✅' : ''}</div></div>`).join('')}</div>${done}`
-        : `<button id="half" ${S.half || S.answer != null ? 'disabled' : ''}>50/50 (один раз за игру)</button>${done}`;
+      $('#foot').innerHTML = S.host ? done : `<button id="half" ${S.half || S.answer != null ? 'disabled' : ''}>50/50 (один раз за игру)</button>${done}`;
       if ($('#half')) $('#half').onclick = () => send({ t: 'half' });
     }
+  } else if (S.phase === 'board') {
+    if (!fresh) return;
+    scrollTo(0, 0);
+    app.innerHTML = `<div class="full"><h2>🏆 Таблица лидеров</h2>${S.host ? '' : `<p>${S.gain ? `+${S.gain}` : '+0'}${S.streak > 1 ? `, серия ${S.streak} 🔥` : ''} · ваше место: ${place(S.players, S.you) + 1}</p>`}<div id="board"></div></div>`;
+    tune([392, 523, 659]);
+    board($('#board'));
   } else if (fresh) {
     app.innerHTML = `<h2>Победители</h2><div class="podium">${[1, 0, 2].map(i => { const p = S.players[i]; return p ? `<div class="step s${i + 1}">${avatar(p.av)}<b>${esc(p.name)}</b><p>${p.score}</p><div>${i + 1}</div></div>` : ''; }).join('')}</div>
       ${table()}${S.host ? '<button id="again">Играть ещё раз</button>' : ''}<button id="exit">Выйти</button>`;

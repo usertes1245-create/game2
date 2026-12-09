@@ -10,7 +10,9 @@ button{cursor:pointer;background:#ffd23f;color:#20104f;font-weight:600;box-shado
 button:active{transform:translateY(4px);box-shadow:0 1px 0 #0005}
 button:disabled{cursor:default;opacity:.55}
 button:focus-visible,input:focus-visible{outline:3px solid #3df5d0}
-#mute{position:fixed;top:8px;right:8px;z-index:3}
+#mute,#skip{position:fixed;top:8px;left:8px;z-index:3}
+#skip{left:auto;right:8px}
+[hidden]{display:none!important}
 .av{width:72px;height:72px}
 .big .av{width:140px;height:140px;animation:bob 1.6s ease-in-out infinite}
 @keyframes bob{50%{transform:translateY(-10px) rotate(4deg)}}
@@ -45,3 +47,19 @@ button:focus-visible,input:focus-visible{outline:3px solid #3df5d0}
 .rank .av{width:40px;height:40px}.rank span{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rank em{color:#3df5d0;font-style:normal;font-weight:900}
 .picks{float:right}.gain{animation:pop .6s}
+.board{overflow:hidden;width:100%}
+.full{min-height:calc(100vh - 90px);display:flex;flex-direction:column;justify-content:center}
+.count{font-size:9rem;font-weight:900;color:#ffd23f;animation:pop .5s}
+@media(min-width:900px){
+html{font-size:clamp(22px,min(1.7vw,2.8vh),40px)}
+body{font-size:1rem}
+main{max-width:92vw}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+.opt{font-size:1.1rem;min-height:3.6rem}
+h2{font-size:1.7rem}
+.code{font-size:6rem}
+.av{width:5rem;height:5rem}.p{width:8rem}.big .av{width:8rem;height:8rem}
+input{max-width:22rem;display:block;margin:8px auto}
+.rank .av{width:2.4rem;height:2.4rem}
+.bar{height:24px}
+}
