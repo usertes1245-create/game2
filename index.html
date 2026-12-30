@@ -1,0 +1,158 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Вокруг света — викторина</title>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Nunito:wght@600;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+body{min-height:100vh;font:600 17px Nunito,sans-serif;color:#f4f8ff;padding:20px;
+background:repeating-radial-gradient(circle at 50% -30%,transparent 0 79px,#ffffff0d 80px 81px),linear-gradient(#0b4a7a,#082447) fixed}
+main{max-width:640px;margin:auto;display:grid;gap:14px;text-align:center}
+h1,h2,.big{font-family:Unbounded,sans-serif}h1{font-size:2rem;margin:18px 0}h2{font-size:1.25rem}
+input,select,button{font:800 1rem Nunito,sans-serif;border:0;border-radius:14px;padding:15px;width:100%}
+button{background:#ffd23f;color:#10213d;cursor:pointer;box-shadow:0 5px #b98e00;transition:transform .1s}
+button:active{transform:translateY(4px);box-shadow:0 1px #b98e00}button:disabled{opacity:.55}
+.alt{background:#fff;box-shadow:0 5px #8ea2c4}
+.big{font-size:3rem;letter-spacing:.12em;color:#ffd23f}
+#qr{background:#fff;padding:14px;border-radius:16px;width:max-content;margin:auto}
+.flag{width:min(260px,75%);max-height:170px;object-fit:contain;margin:auto;filter:drop-shadow(0 8px 14px #0007);animation:wave .7s cubic-bezier(.2,1.6,.4,1)}
+@keyframes wave{from{transform:scale(.3) rotate(-12deg);opacity:0}}
+.chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.chip{background:#ffffff22;padding:8px 14px;border-radius:30px;animation:wave .5s}
+.ok{background:#1fae63!important;color:#fff}.no{background:#d9455f!important;color:#fff}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.opts button{min-height:86px}.opts img{max-width:100%;height:64px;object-fit:contain}
+.opts .ok{animation:pop .6s 2}@keyframes pop{50%{transform:scale(1.07)}}
+.sel{outline:5px solid #fff;opacity:1!important}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:8px;max-height:52vh;overflow:auto;padding:4px}
+.grid button{background:#ffffff1c;color:#fff;box-shadow:none;padding:8px;font-size:.8rem}
+.grid img{width:100%;height:46px;object-fit:contain;display:block}.grid .used{opacity:.3}
+.bar{height:10px;background:#ffd23f;border-radius:9px;transform-origin:left;animation:run linear forwards}
+@keyframes run{to{transform:scaleX(0)}}
+.board{position:relative;text-align:left}
+.row{position:absolute;left:0;right:0;height:52px;display:flex;gap:10px;align-items:center;padding:0 14px;border-radius:14px;background:#ffffff1f;transition:top .9s cubic-bezier(.5,0,.2,1.3)}
+.row.me{outline:3px solid #ffd23f}.row span:nth-child(2){flex:1;overflow:hidden;white-space:nowrap}
+.gain{color:#7dffb0;animation:fly 1s .4s both}@keyframes fly{from{transform:translateY(26px) scale(2);opacity:0}}
+nav{max-width:640px;margin:auto;display:flex;justify-content:space-between}nav button{width:auto;padding:8px 14px}#snd{margin-left:auto}
+@media(prefers-reduced-motion:reduce){*:not(.bar){animation:none!important;transition:none!important}}
+</style></head><body><nav><button id="back" class="alt" hidden>← Выйти</button><button id="snd" class="alt" aria-label="Звук">🔊</button></nav><main id="app"></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
+<script src="solo.js"></script>
+<script>
+// ВСТАВЬТЕ АДРЕС ВАШЕГО WORKER (начинается с wss://)
+const SERVER="wss://geo-quiz.ВАШ-АККАУНТ.workers.dev";
+
+const $=s=>document.querySelector(s),app=$("#app");
+const RN=new Intl.DisplayNames(["ru"],{type:"region"}),name=c=>RN.of(c.toUpperCase());
+const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const flag=(c,cl="flag")=>`<img class="${cl}" src="https://flagcdn.com/${c}.svg" alt="${cl?"Флаг":"Вариант флага"}">`;
+let ws,S,room,sig,retry,id=sessionStorage.qid||(sessionStorage.qid=Math.random().toString(36).slice(2)+Date.now().toString(36));
+const act=(a,o={})=>ws.readyState===1&&ws.send(JSON.stringify({a,...o}));
+
+// Звуки создаются в браузере, файлы не нужны
+let AC,mute=localStorage.qmute==="1",ticks=[],last="",count=0;
+addEventListener("pointerdown",()=>{AC=AC||new(window.AudioContext||window.webkitAudioContext)();AC.resume()});
+function play(notes,step=.11,type="triangle"){
+  if(mute||!AC)return;
+  notes.forEach((f,i)=>{const o=AC.createOscillator(),g=AC.createGain(),t=AC.currentTime+i*step;o.type=type;o.frequency.value=f;
+    g.gain.setValueAtTime(.18,t);g.gain.exponentialRampToValueAtTime(.001,t+step*1.8);o.connect(g).connect(AC.destination);o.start(t);o.stop(t+step*2)});
+}
+$("#snd").textContent=mute?"🔇":"🔊";
+$("#snd").onclick=()=>{mute=!mute;localStorage.qmute=mute?"1":"0";$("#snd").textContent=mute?"🔇":"🔊";if(mute&&window.speechSynthesis)speechSynthesis.cancel()};
+addEventListener("click",e=>{if(e.target.closest("button"))play([520],.05)});
+$("#back").onclick=()=>{
+  if(SOLO){if(confirm("Выйти в меню?")){stopSolo();home()}return}
+  if(!confirm(S&&S.host?"Закрыть игру для всех?":"Выйти из игры?"))return;
+  act("leave");ws.onclose=ws.onmessage=null;ws.close();clearTimeout(retry);sessionStorage.removeItem("qs");home();
+};
+function sounds(){
+  const{phase,q,players}=S,now=phase+(q?q.n:"");
+  if(phase==="lobby"&&players.length>count)play([660,880]);
+  count=players.length;
+  if(now===last)return;last=now;ticks.forEach(clearTimeout);ticks=[];
+  if(phase!=="q"&&window.speechSynthesis)speechSynthesis.cancel();
+  if(phase==="q"){play([440,554,659]);if(S.host)say(qtext(q));for(let s=1;s<=5;s++)if(q.left>s*1000)ticks.push(setTimeout(()=>play([1000],.06,"square"),q.left-s*1000))}
+  if(phase==="reveal"){const me=players.find(p=>p.id===S.me);!me||me.gain?play([523,659,784,1047]):play([300,200],.25,"sawtooth");ticks.push(setTimeout(()=>play([700,800,900,1000,1200],.08),1500))}
+  if(phase==="end")play([523,523,523,698,880,784,880,1047],.16);
+}
+function home(err=""){
+  ticks.forEach(clearTimeout);S=null;last="";count=0;$("#back").hidden=true;
+  const code=new URLSearchParams(location.search).get("room")||"";
+  app.innerHTML=`<h1>🌍 Вокруг света</h1><p role="alert">${err}</p>
+  <input id="code" inputmode="numeric" maxlength="5" placeholder="Код игры" value="${esc(code)}">
+  <input id="nick" maxlength="16" placeholder="Ваше имя">
+  <button id="solo">🧳 Играть одному</button><button id="join">Войти в игру</button><button class="alt" id="make">Создать игру (я ведущий)</button>`;
+  $("#solo").onclick=solo;
+  $("#join").onclick=()=>{const c=$("#code").value.trim(),n=$("#nick").value.trim();if(c.length===5&&n)connect(c,n);else home("Введите код из 5 цифр и имя")};
+  $("#make").onclick=()=>connect(String(10000+Math.random()*90000|0),"",true);
+}
+function connect(code,nick,host){
+  room=code;sig="";clearTimeout(retry);$("#back").hidden=false;
+  let dead=false;
+  ws=new WebSocket(`${SERVER}/?room=${code}&id=${id}&name=${encodeURIComponent(nick)}${host?"&host=1":""}`);
+  ws.onmessage=e=>{
+    const m=JSON.parse(e.data);
+    if(m.error){dead=true;sessionStorage.removeItem("qs");return m.error==="busy"?connect(String(10000+Math.random()*90000|0),"",true):home(m.error)}
+    S=m;sessionStorage.qs=JSON.stringify([code,nick,host]);sounds();render();
+  };
+  ws.onclose=()=>{if(dead)return;app.insertAdjacentHTML("afterbegin","<p>Нет связи, переподключаюсь…</p>");retry=setTimeout(()=>connect(code,nick,host),2000)};
+}
+const sorted=k=>[...S.players].sort((a,b)=>b[k]-a[k]);
+function board(anim){
+  const before=sorted(anim?"prev":"score"),after=sorted("score");
+  setTimeout(()=>document.querySelectorAll(".row").forEach(r=>{
+    const i=after.findIndex(p=>p.id===r.dataset.id),p=after[i];if(!p)return;
+    r.style.top=i*60+"px";r.firstElementChild.textContent=["🥇","🥈","🥉"][i]||i+1;
+    const el=r.querySelector("b");let t0;
+    requestAnimationFrame(function step(t){t0=t0||t;const k=Math.min(1,(t-t0)/800);el.textContent=Math.round((anim?p.prev:p.score)+(anim?p.gain*k:0));if(k<1)requestAnimationFrame(step)});
+  }),anim?1500:0);
+  return `<div class="board" style="height:${before.length*60}px">${before.map((p,i)=>`<div class="row ${p.id===S.me?"me":""}" data-id="${p.id}" style="top:${i*60}px"><span>${i+1}</span><span>${anim?(p.gain?"✅ ":"❌ "):""}${esc(p.name)}</span>${anim&&p.gain?`<span class="gain">+${p.gain}</span>`:""}<b>${anim?p.prev:p.score}</b></div>`).join("")}</div>`;
+}
+const qtext=q=>{const n=name(q.code);return{capital:`Какая столица у страны ${n}?`,continent:`Где находится страна ${n}?`,population:`Какое население у страны ${n}?`,flag:`Какой флаг у страны ${n}?`}[q.type]};
+function question(){
+  const q=S.q,me=S.players.find(p=>p.id===S.me),open=S.phase==="reveal";
+  const text=qtext(q);
+  const opts=q.options.map((o,i)=>{
+    const who=S.host?S.players.filter(p=>p.ans===i).map(p=>esc(p.name)).join(", "):"";
+    const cl=open?(i===q.correct?"ok":me&&me.ans===i?"no sel":""):me&&me.ans===i?"sel":"";
+    return `<button class="alt ${cl}" data-i="${i}" ${S.host||open||me.ans!==undefined?"disabled":""}>${q.type==="flag"?flag(o,""):o}<div><small>${who}</small></div></button>`}).join("");
+  return (q.type==="flag"?"":flag(q.code))+`<h2>${text}</h2>${open?"":`<div class="bar" style="animation-duration:${q.left}ms"></div>`}<div class="opts">${opts}</div>`;
+}
+function picker(){
+  app.innerHTML=`<h2>Выберите страну</h2><select id="type"><option value="">Случайный вопрос</option><option value="capital">Столица</option><option value="continent">Где находится</option><option value="population">Население</option><option value="flag">Флаг</option></select>
+  <input id="find" placeholder="Поиск среди ${S.codes.length} стран"><div class="grid">${[...S.codes].sort((a,b)=>name(a).localeCompare(name(b),"ru")).map(c=>`<button data-c="${c}" class="${S.used.includes(c)?"used":""}"><img loading="lazy" src="https://flagcdn.com/${c}.svg" alt="">${name(c)}</button>`).join("")}</div>
+  <button id="rnd">🎲 Случайная страна</button><button class="alt" id="end">Закончить игру</button>`;
+  const ask=code=>act("ask",{code,type:$("#type").value});
+  $("#find").oninput=e=>document.querySelectorAll("[data-c]").forEach(b=>b.hidden=!b.textContent.toLowerCase().includes(e.target.value.toLowerCase()));
+  document.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>ask(b.dataset.c));
+  $("#rnd").onclick=()=>{const left=S.codes.filter(c=>!S.used.includes(c)),a=left.length?left:S.codes;ask(a[Math.random()*a.length|0])};
+  $("#end").onclick=()=>act("end");
+}
+function render(){
+  const{phase,host,q,players}=S,me=players.find(p=>p.id===S.me);
+  const key=[phase,q&&q.n,phase==="q"?players.map(p=>p.answered+""+p.ans).join():"",phase==="lobby"?players.length:""].join();
+  if(key===sig)return;sig=key;
+  if(phase==="lobby"){
+    const link=location.origin+location.pathname+"?room="+room;
+    app.innerHTML=(host?`<h2>Код игры</h2><div class="big">${room}</div><div id="qr"></div>`:`<h1>Вы в игре!</h1><p>Ждём, когда ведущий начнёт</p>`)+
+    `<div class="chips">${players.map(p=>`<span class="chip">${esc(p.name)}</span>`).join("")}</div>`+(host?`<button id="go" ${players.length?"":"disabled"}>Начать игру (${players.length})</button>`:"");
+    if(host){new QRCode($("#qr"),{text:link,width:190,height:190});$("#go").onclick=()=>act("start")}
+  }else if(phase==="pick"){
+    if(host)picker();else app.innerHTML=`<h2>Ведущий выбирает страну… 🧭</h2>${board()}`;
+  }else if(phase==="q"){
+    const done=players.filter(p=>p.answered).length;
+    app.innerHTML=question()+`<p>Ответили: ${done} из ${players.length}</p>`+(host?`<div class="chips">${players.map(p=>`<span class="chip">${p.answered?"✔":"⏳"} ${esc(p.name)}</span>`).join("")}</div><button id="rev">Показать ответы</button><button class="alt" id="cancel">← Отменить вопрос и выбрать другую страну</button>`:"");
+    if(host){$("#rev").onclick=()=>act("reveal");$("#cancel").onclick=()=>act("cancel")}
+    else document.querySelectorAll("[data-i]").forEach(b=>b.onclick=()=>act("answer",{i:+b.dataset.i}));
+  }else if(phase==="reveal"){
+    app.innerHTML=(me?`<h1>${me.gain?"Верно! +"+me.gain:"Мимо!"}</h1>`:"")+question()+board(true)+(host?`<button id="next">Следующая страна</button>`:"");
+    if(host)$("#next").onclick=()=>act("next");
+    if(me&&me.gain&&window.confetti)confetti({particleCount:90,spread:75});
+  }else{
+    const w=sorted("score")[0];
+    app.innerHTML=`<h1>🏆 ${w?esc(w.name):""}</h1><p>побеждает в игре</p>${board()}`+(host?`<button id="again">Играть ещё раз</button>`:"");
+    if(host)$("#again").onclick=()=>act("again");
+    if(window.confetti)for(let i=0;i<5;i++)setTimeout(()=>confetti({particleCount:100,spread:100,origin:{x:Math.random(),y:.5}}),i*450);
+  }
+}
+const saved=sessionStorage.qs;saved?connect(...JSON.parse(saved)):home();
+</script></body></html>
